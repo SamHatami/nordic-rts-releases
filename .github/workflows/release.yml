@@ -1,0 +1,218 @@
+# The playtest release workflow. It lives in the PUBLIC repository SamHatami/nordic-rts-releases
+# as .github/workflows/release.yml; this copy in the source repository (release/github/) is the
+# one to edit. A port of Hemgård's release workflow.
+#
+# It runs ONLY when started by hand: the Actions tab of nordic-rts-releases ("Release",
+# "Run workflow"), or `scripts/release.sh` from a cloud session. Public repositories get free
+# Actions minutes, so this costs nothing from Sam's plan.
+#
+# It checks out the private source with a read-only deploy key, sets the version, builds
+# Windows and Linux side by side, signs the update files and publishes a release. From that
+# moment every installed game offers the update on its start menu. Tick `draft` to look at the
+# release before players see it (press Publish on the releases page afterwards).
+#
+# Only binaries, latest.json, signatures and the notes are uploaded; no source code.
+#
+# Secrets (repository settings of nordic-rts-releases, set up once):
+#   SOURCE_DEPLOY_KEY     private half of a read-only deploy key on SamHatami/NordicRTSPrototype
+#   RELEASE_KEY           the minisign secret key from `nordic-release keygen`, and
+#   RELEASE_KEY_PASSWORD  its password
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Source branch, tag or commit to build"
+        default: main
+        required: true
+      version:
+        description: "Version, e.g. 0.1.4 (empty = the last release + 1)"
+        required: false
+      notes:
+        description: "What is new, one line per item (shown in the game and on the release)"
+        required: false
+      draft:
+        description: "Make a draft release (players see it only after you press Publish)"
+        type: boolean
+        default: false
+      build_only:
+        description: "Only build and package (no release); the files stay as the run's artifacts"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          if [ -n "$WANTED" ]; then
+            version="${WANTED#v}"
+          else
+            last=$(gh release list --repo "${{ github.repository }}" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')
+            if [ -z "$last" ]; then
+              version=0.1.0
+            else
+              IFS=. read -r major minor patch <<< "${last#v}"
+              version="$major.$minor.$((patch + 1))"
+            fi
+          fi
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "bad version: $version"; exit 1; }
+          if gh release view "v$version" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "v$version is already released; pick another version"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building version $version"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows links the C runtime in, so players need no Visual C++ install.
+          - os: windows-latest
+            platform: windows-x86_64
+            rustflags: -C target-feature=+crt-static
+          # The oldest Ubuntu GitHub still offers, so the game runs on every Linux with glibc
+          # 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Mint 21).
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            rustflags: ""
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@v4
+        with:
+          repository: SamHatami/NordicRTSPrototype
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          lfs: false
+
+      - name: Set the version
+        shell: bash
+        run: |
+          # The workspace version is what the game reports and compares with latest.json.
+          sed -i.bak -E "0,/^version = \"[^\"]*\"/s//version = \"$VERSION\"/" Cargo.toml
+          rm Cargo.toml.bak
+          grep -m1 '^version' Cargo.toml
+
+      # rust-toolchain.toml pins the Rust version; rustup installs it on first use.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Install build libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev \
+            libudev-dev libx11-dev libxkbcommon-dev libwayland-dev zip
+
+      - name: Test the updater
+        shell: bash
+        run: cargo test --release -p nordic-update -p nordic-release
+
+      - name: Build
+        shell: bash
+        run: cargo build --release -p nordic-rts -p nordic-launcher
+
+      - name: Install the latest Inno Setup
+        if: runner.os == 'Windows'
+        run: choco upgrade innosetup --no-progress -y
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./release/package-windows.ps1 -Version $env:VERSION
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: bash release/package-linux.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, build]
+    if: ${{ !inputs.build_only }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check out the source (for the release tool)
+        uses: actions/checkout@v4
+        with:
+          repository: SamHatami/NordicRTSPrototype
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          path: source
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: source
+          key: release-tool
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write and sign latest.json
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          dist="$PWD/dist"
+          commit=$(git -C source rev-parse --short HEAD)
+          { if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES"; else echo "Playtest build"; fi; } > "$dist/notes.txt"
+          base="https://github.com/${{ github.repository }}/releases/download/v$VERSION"
+          cd source
+          cargo run --release -q -p nordic-release -- manifest "$dist/latest.json" "$VERSION" "$dist/notes.txt" "$base" \
+            "windows-x86_64=$dist/NordicDefence-$VERSION-windows.zip" \
+            "linux-x86_64=$dist/NordicDefence-$VERSION-linux.zip"
+          cargo run --release -q -p nordic-release -- sign - "$dist/latest.json" "$dist"/*.zip
+          {
+            cat "$dist/notes.txt"
+            echo
+            echo "**Windows:** download \`NordicDefence-Setup-$VERSION.exe\` below and run it. Already installed? The game offers this update on its start menu."
+            echo
+            echo "<sub>Build $commit</sub>"
+          } > "$dist/body.md"
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft && '--draft' || '' }}
+        run: |
+          gh release create "v$VERSION" --repo "${{ github.repository }}" $DRAFT \
+            --title "Nordic Defence $VERSION" --notes-file dist/body.md \
+            dist/latest.json dist/latest.json.minisig dist/*.zip dist/*.zip.minisig dist/*.exe \
+            dist/*.tar.gz
