@@ -7,9 +7,10 @@
 # Actions minutes, so this costs nothing from Sam's plan.
 #
 # It checks out the private source with a read-only deploy key, sets the version, builds
-# Windows and Linux side by side, signs the update files and publishes a release. From that
-# moment every installed game offers the update on its start menu. Tick `draft` to look at the
-# release before players see it (press Publish on the releases page afterwards).
+# Windows, Linux and macOS (Apple Silicon) side by side, signs the update files and publishes
+# a release. From that moment every installed game offers the update on its start menu. Tick
+# `draft` to look at the release before players see it (press Publish on the releases page
+# afterwards).
 #
 # Only binaries, latest.json, signatures and the notes are uploaded; no source code.
 #
@@ -95,6 +96,10 @@ jobs:
           - os: ubuntu-22.04
             platform: linux-x86_64
             rustflags: ""
+          # Apple Silicon (M1 or newer); ad hoc signed, so players allow it once in System Settings.
+          - os: macos-latest
+            platform: macos-aarch64
+            rustflags: ""
     runs-on: ${{ matrix.os }}
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
@@ -134,7 +139,10 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --release -p nordic-rts -p nordic-launcher
+        # macOS needs no launcher: the game swaps its own app bundle.
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then cargo build --release -p nordic-rts
+          else cargo build --release -p nordic-rts -p nordic-launcher; fi
 
       - name: Install the latest Inno Setup
         if: runner.os == 'Windows'
@@ -148,6 +156,10 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: bash release/package-linux.sh "$VERSION"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: bash release/package-mac.sh "$VERSION"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -197,12 +209,13 @@ jobs:
           cd source
           cargo run --release -q -p nordic-release -- manifest "$dist/latest.json" "$VERSION" "$dist/notes.txt" "$base" \
             "windows-x86_64=$dist/NordicDefence-$VERSION-windows.zip" \
-            "linux-x86_64=$dist/NordicDefence-$VERSION-linux.zip"
+            "linux-x86_64=$dist/NordicDefence-$VERSION-linux.zip" \
+            "macos-aarch64=$dist/NordicDefence-$VERSION-mac.zip"
           cargo run --release -q -p nordic-release -- sign - "$dist/latest.json" "$dist"/*.zip
           {
             cat "$dist/notes.txt"
             echo
-            echo "**Windows:** download \`NordicDefence-Setup-$VERSION.exe\` below and run it. Already installed? The game offers this update on its start menu."
+            echo "**Windows:** \`NordicDefence-Setup-$VERSION.exe\` · **Mac (M1 or newer):** \`NordicDefence-$VERSION-mac.zip\` · **Linux:** \`NordicDefence-$VERSION-linux.tar.gz\`. Already installed? The game offers this update on its start menu."
             echo
             echo "<sub>Build $commit</sub>"
           } > "$dist/body.md"
@@ -213,6 +226,6 @@ jobs:
           DRAFT: ${{ inputs.draft && '--draft' || '' }}
         run: |
           gh release create "v$VERSION" --repo "${{ github.repository }}" $DRAFT \
-            --title "Nordic Defence $VERSION" --notes-file dist/body.md \
+            --title "The Last Northern Lights $VERSION" --notes-file dist/body.md \
             dist/latest.json dist/latest.json.minisig dist/*.zip dist/*.zip.minisig dist/*.exe \
             dist/*.tar.gz

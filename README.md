@@ -1,4 +1,4 @@
-# Nordic Defence: playtest builds
+# The Last Northern Lights: playtest builds
 
 A real-time strategy game about defending the Nordic countries, near-future era. These are
 early playtest builds: expect rough edges. This repository holds only the builds; the game's
@@ -12,7 +12,15 @@ and pick the file for your computer under *Assets*.
 1. Download `NordicDefence-Setup-<version>.exe` and open it.
 2. Windows may say **"Windows protected your PC"**, because the game is not from a store.
    Click **More info**, then **Run anyway**. Only needed the first time.
-3. No administrator password is needed. Nordic Defence lands in the Start menu.
+3. No administrator password is needed. The Last Northern Lights lands in the Start menu.
+
+## Mac (M1 or newer)
+
+1. Download `NordicDefence-<version>-mac.zip`. It unpacks itself to **NordicDefence**.
+2. Drag **NordicDefence** into **Applications**.
+3. Open it. The first time macOS says it cannot check the app: click **Done**, open
+   **System Settings, Privacy & Security**, scroll down and click **Open Anyway** next to
+   NordicDefence. Only needed the first time.
 
 ## Linux (64-bit, Ubuntu 22.04 or newer)
 
@@ -32,8 +40,9 @@ files that are not.
 
 ## Something broken?
 
-- **Repair:** Start menu, *Nordic Defence*, **Repair Nordic Defence** downloads a fresh copy
+- **Repair:** Start menu, *The Last Northern Lights*, **Repair The Last Northern Lights** downloads a fresh copy
   of the newest build and replaces the game files (Linux: `nordic-defence --repair`).
-- **Reinstall:** run the installer again; it puts every file back. Your campaign is kept
+- **Reinstall:** run the installer again (Mac: download the zip again and replace the app);
+  it puts every file back. Your campaign is kept
   either way (it lives in `%APPDATA%\nordic-rts`).
 - Tell Sam what happened and which build you have (shown in the bottom right of the start menu).
